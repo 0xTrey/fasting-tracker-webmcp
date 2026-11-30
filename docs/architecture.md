@@ -19,6 +19,7 @@ Cloudflare Worker routes enforce the security contract even if a client is modif
 - browser authentication for private data
 - exact same-origin validation for browser mutations
 - JSON content type and matching CSRF token
+- a 10 KB body limit for JSON API requests, including streamed requests
 - schema and business-rule validation
 - idempotency keys for saved actions
 - one atomic D1 batch for the domain write, receipt, and audit event
@@ -32,6 +33,6 @@ The demo Worker uses a dedicated D1 database and an automatic synthetic session.
 
 ## Remote MCP and admin
 
-Remote MCP is a separate pre-authorized channel for a trusted agent that needs to operate while the browser is closed. It receives a narrow bearer token and only seven timer-oriented tools. The admin API uses another bearer token and remains backend-only.
+Remote MCP is a separate pre-authorized channel for a trusted agent that needs to operate while the browser is closed. It receives a narrow bearer token and only seven timer-oriented tools. Each request gets its own MCP server, and POST bodies are capped at 64 KB. The admin API uses another bearer token and remains backend-only.
 
 Keeping these boundaries separate means browser login, remote automation, and historical administration can be revoked or rotated independently.

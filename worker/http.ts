@@ -29,11 +29,47 @@ export function error(message: string, status: number, code = "request_failed", 
   return json({ error: message, code }, status, headers);
 }
 
-export async function readJson(request: Request): Promise<Record<string, unknown> | null> {
-  const contentLength = Number(request.headers.get("Content-Length") ?? 0);
-  if (contentLength > 10_000) return null;
+export async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  const contentLength = request.headers.get("Content-Length");
+  if (contentLength !== null && (!/^\d+$/u.test(contentLength) || Number(contentLength) > maxBytes)) {
+    return null;
+  }
+  if (!request.body) return new Uint8Array();
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    const value: unknown = await request.json();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+export async function readJson(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body = await readBoundedBody(request, 10_000);
+    if (!body) return null;
+    const value: unknown = JSON.parse(new TextDecoder().decode(body));
     return value && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : null;

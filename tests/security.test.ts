@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { getBrowserAuth, handleAuth, requireBrowserMutation, verifyBearerToken, verifyPassword } from "../worker/auth";
 import worker, { actorForBrowserMutation } from "../worker/index";
 import { adjustActiveFastStart } from "../worker/actions";
+import { handleMcp } from "../worker/mcp";
 import type { Env } from "../worker/env";
 import {
   canonicalJson,
@@ -86,6 +87,10 @@ describe("security helpers", () => {
     await expect(readJson(new Request("https://example.test", { method: "POST", body: "{", headers: { "Content-Type": "application/json" } }))).resolves.toBeNull();
     await expect(readJson(new Request("https://example.test", { method: "POST", body: "[]", headers: { "Content-Type": "application/json" } }))).resolves.toBeNull();
     await expect(readJson(new Request("https://example.test", { method: "POST", body: "{}", headers: { "Content-Length": "10001", "Content-Type": "application/json" } }))).resolves.toBeNull();
+    await expect(readJson(new Request("https://example.test", {
+      method: "POST",
+      body: JSON.stringify({ value: "x".repeat(10_001) }),
+    }))).resolves.toBeNull();
   });
 
   it("accepts only a matching bearer token and rejects malformed headers", async () => {
@@ -94,6 +99,59 @@ describe("security helpers", () => {
     await expect(verifyBearerToken(new Request("https://example.test", { headers: { Authorization: "Basic agent-secret" } }), [hash])).resolves.toBe(false);
     await expect(verifyBearerToken(new Request("https://example.test", { headers: { Authorization: "Bearer " } }), [hash])).resolves.toBe(false);
     await expect(verifyBearerToken(new Request("https://example.test"), [undefined])).resolves.toBe(false);
+  });
+
+  it("rejects oversized authenticated MCP requests with and without Content-Length", async () => {
+    const token = "agent-secret";
+    const env = { MCP_TOKEN_HASH: await sha256Base64Url(token) } as Env;
+    const context = { waitUntil: () => undefined } as unknown as ExecutionContext;
+    const oversizedBody = "x".repeat(64 * 1024 + 1);
+    const declared = await handleMcp(
+      new Request("https://example.test/mcp", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Length": String(oversizedBody.length) },
+        body: oversizedBody,
+      }),
+      env,
+      context,
+    );
+    expect(declared.status).toBe(413);
+
+    const streamed = await handleMcp(
+      new Request("https://example.test/mcp", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: oversizedBody,
+      }),
+      env,
+      context,
+    );
+    expect(streamed.status).toBe(413);
+    await expect(streamed.json()).resolves.toMatchObject({ code: "mcp_request_too_large" });
+  });
+
+  it("accepts a bounded MCP initialization request after validating its token", async () => {
+    const token = "agent-secret";
+    const response = await handleMcp(
+      new Request("https://example.test/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json, text/event-stream",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+        }),
+      }),
+      { MCP_TOKEN_HASH: await sha256Base64Url(token) } as Env,
+      { waitUntil: () => undefined } as unknown as ExecutionContext,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("fasting-tracker");
   });
 
   it("returns a safe configuration error when authentication secrets are missing", async () => {
