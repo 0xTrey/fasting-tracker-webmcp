@@ -13,9 +13,19 @@ import {
   stopFast,
   type Actor,
 } from "./actions";
-import { AppError, error } from "./http";
+import { AppError, error, readBoundedBody } from "./http";
 
 const mcpActor: Actor = { type: "mcp", id: "grok", origin: "mcp" };
+const MAX_MCP_BODY_BYTES = 64 * 1024;
+
+async function boundedMcpRequest(request: Request): Promise<Request | null> {
+  if (request.method !== "POST") return request;
+  const body = await readBoundedBody(request, MAX_MCP_BODY_BYTES);
+  if (!body) return null;
+  const headers = new Headers(request.headers);
+  headers.delete("Content-Length");
+  return new Request(request.url, { method: request.method, headers, body: new Uint8Array(body).buffer });
+}
 
 function toolResult(value: unknown) {
   return {
@@ -150,8 +160,12 @@ export async function handleMcp(
       { "WWW-Authenticate": 'Bearer realm="fasting-tracker-mcp"' },
     );
   }
+  const boundedRequest = await boundedMcpRequest(request);
+  if (!boundedRequest) {
+    return error("MCP request body is too large or unreadable", 413, "mcp_request_too_large");
+  }
   return createMcpHandler(() => createFastingMcpServer(env), {
     route: "/mcp",
     corsOptions: false,
-  })(request, env, context);
+  })(boundedRequest, env, context);
 }
